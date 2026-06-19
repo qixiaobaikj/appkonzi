@@ -1,0 +1,478 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>远程控制 - Web控制端</title>
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body { background: #0a0e1a; color: #e8eaf0; font-family: -apple-system, sans-serif; overflow: hidden; height: 100vh; }
+
+#connectPanel {
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  height: 100vh; gap: 16px; padding: 20px;
+}
+#connectPanel h1 { font-size: 24px; color: #4fc3f7; }
+#connectPanel input {
+  width: 300px; padding: 12px 16px; border-radius: 8px; border: 1px solid #2e4057;
+  background: #1c2b3a; color: #fff; font-size: 15px; outline: none;
+}
+#connectPanel input:focus { border-color: #4fc3f7; }
+#connectPanel button {
+  width: 300px; padding: 12px; border-radius: 8px; border: none;
+  background: #1a73e8; color: #fff; font-size: 16px; cursor: pointer;
+}
+#connectPanel button:hover { background: #1565c0; }
+#connectPanel button:disabled { background: #37474f; cursor: not-allowed; }
+#statusText { color: #b0bec5; font-size: 13px; }
+
+#devicePanel {
+  display: none; flex-direction: column; align-items: center; justify-content: center;
+  height: 100vh; gap: 16px; padding: 20px;
+}
+#devicePanel h2 { font-size: 20px; color: #4fc3f7; }
+#deviceList { width: 360px; max-height: 400px; overflow-y: auto; }
+.device-item {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 14px 18px; margin-bottom: 8px; border-radius: 10px;
+  background: #1c2b3a; cursor: pointer; transition: background 0.2s;
+}
+.device-item:hover { background: #243447; }
+.device-name { font-size: 16px; }
+.device-status { font-size: 12px; color: #4caf50; }
+.device-empty { color: #546e7a; font-size: 14px; padding: 40px; text-align: center; }
+
+#controlPanel {
+  display: none; width: 100vw; height: 100vh; position: relative; background: #000;
+}
+#screenContainer {
+  width: 100%; height: calc(100vh - 50px); display: flex;
+  align-items: center; justify-content: center; position: relative; overflow: hidden;
+}
+#screenCanvas {
+  max-width: 100%; max-height: 100%; object-fit: contain;
+}
+#touchOverlay {
+  position: absolute; top: 0; left: 0; width: 100%; height: 100%; z-index: 10;
+}
+
+#topBar {
+  position: absolute; top: 0; left: 0; right: 0; z-index: 20;
+  display: flex; align-items: center; padding: 8px 16px; gap: 12px;
+  background: rgba(0,0,0,0.6); backdrop-filter: blur(4px);
+}
+#topBar .dot { width: 8px; height: 8px; border-radius: 50%; background: #4caf50; flex-shrink: 0; }
+#topBar .name { font-size: 14px; flex: 1; }
+#topBar .info { font-size: 11px; color: #b0bec5; }
+#btnBack { background: none; border: none; color: #fff; font-size: 20px; cursor: pointer; padding: 4px 8px; }
+#modeTag { font-size: 10px; padding: 2px 8px; border-radius: 4px; background: rgba(255,255,255,0.15); }
+
+#bottomBar {
+  position: absolute; bottom: 0; left: 0; right: 0; z-index: 20;
+  display: flex; height: 50px; background: #141b2d;
+}
+.key-btn {
+  flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  background: none; border: none; color: #c8cedd; font-size: 10px; cursor: pointer;
+  gap: 2px; transition: background 0.15s;
+}
+.key-btn:active { background: rgba(255,255,255,0.1); }
+.key-btn span { font-size: 18px; }
+
+#loadingOverlay {
+  position: absolute; top: 0; left: 0; right: 0; bottom: 50px;
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  background: rgba(0,0,0,0.7); z-index: 15; gap: 12px;
+}
+.spinner { width: 36px; height: 36px; border: 3px solid #333; border-top-color: #4fc3f7; border-radius: 50%; animation: spin 0.8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+
+#logPanel {
+  position: fixed; bottom: 60px; left: 8px; z-index: 30;
+  max-width: 360px; max-height: 200px; overflow-y: auto;
+  background: rgba(0,0,0,0.75); border-radius: 6px; padding: 6px 10px;
+  font-family: monospace; font-size: 11px; color: #8bc34a;
+  pointer-events: none; opacity: 0.7;
+}
+</style>
+</head>
+<body>
+
+<div id="connectPanel">
+  <h1>远程控制</h1>
+  <input type="text" id="serverUrl" placeholder="ws://192.168.x.x:8080">
+  <button id="btnConnect" onclick="doConnect()">连接服务器</button>
+  <span id="statusText">请输入服务器地址</span>
+</div>
+
+<div id="devicePanel">
+  <h2>在线设备</h2>
+  <div id="deviceList"><div class="device-empty">暂无在线设备</div></div>
+  <button style="margin-top:16px;padding:10px 24px;border-radius:8px;border:1px solid #2e4057;background:#1c2b3a;color:#b0bec5;cursor:pointer" onclick="showPanel('connectPanel')">断开服务器</button>
+</div>
+
+<div id="controlPanel">
+  <div id="topBar">
+    <button id="btnBack" onclick="disconnectDevice()">✕</button>
+    <div class="dot" id="statusDot"></div>
+    <div class="name" id="deviceNameLabel">-</div>
+    <span id="modeTag">H.264</span>
+    <div class="info" id="latencyLabel">延迟: --</div>
+    <div class="info" id="fpsLabel">0 FPS</div>
+  </div>
+  <div id="screenContainer">
+    <canvas id="screenCanvas"></canvas>
+    <canvas id="touchOverlay"></canvas>
+  </div>
+  <div id="loadingOverlay">
+    <div class="spinner"></div>
+    <div style="color:#b0bec5;font-size:13px">等待画面...</div>
+  </div>
+  <div id="bottomBar">
+    <button class="key-btn" onclick="sendKey('BACK')"><span>◁</span>返回</button>
+    <button class="key-btn" onclick="sendKey('HOME')"><span>○</span>主页</button>
+    <button class="key-btn" onclick="sendKey('RECENT')"><span>□</span>任务</button>
+  </div>
+</div>
+
+<div id="logPanel"></div>
+
+<script>
+let ws = null;
+let targetDeviceId = null;
+let frameCount = 0;
+let lastFpsTime = Date.now();
+let pingTimer = null;
+
+// 流模式: 'h264' 或 'jpeg'
+let streamMode = 'jpeg';
+// H.264 解码器
+let videoDecoder = null;
+let screenCanvas = null;
+let screenCtx = null;
+let decoderConfigSent = false;
+let frameTimestamp = 0;
+// JPEG渲染用
+let renderImg = null;
+
+function log(msg) {
+  const el = document.getElementById('logPanel');
+  const t = new Date().toLocaleTimeString();
+  el.innerHTML += `<div>[${t}] ${msg}</div>`;
+  el.scrollTop = el.scrollHeight;
+  if (el.children.length > 50) el.removeChild(el.firstChild);
+  console.log(msg);
+}
+
+function showPanel(id) {
+  ['connectPanel','devicePanel','controlPanel'].forEach(p => {
+    document.getElementById(p).style.display = p === id ? (p === 'controlPanel' ? 'block' : 'flex') : 'none';
+  });
+  if (id === 'connectPanel' && ws) { ws.close(); ws = null; }
+}
+
+// ── 检测是否支持 WebCodecs（需要 HTTPS 或 localhost） ──
+function detectStreamMode() {
+  if (typeof VideoDecoder === 'undefined') {
+    log('⚠ WebCodecs 不可用，使用 JPEG 模式');
+    return 'jpeg';
+  }
+  // WebCodecs 需要安全上下文 (HTTPS 或 localhost)
+  if (location.protocol !== 'https:' && location.hostname !== 'localhost' && location.hostname !== '127.0.0.1') {
+    log('⚠ HTTP 下 WebCodecs 被拦截（Chrome 限制），回退到 JPEG 模式');
+    log('  如需 H.264，请用 HTTPS 或 localhost 访问');
+    return 'jpeg';
+  }
+  log('✅ 支持 WebCodecs H.264 硬解');
+  return 'h264';
+}
+
+// ── 初始化 H.264 解码器 ──
+function initH264Decoder() {
+  screenCanvas = document.getElementById('screenCanvas');
+  screenCtx = screenCanvas.getContext('2d');
+  document.getElementById('modeTag').textContent = 'H.264';
+
+  videoDecoder = new VideoDecoder({
+    output: (frame) => {
+      screenCanvas.width = frame.displayWidth;
+      screenCanvas.height = frame.displayHeight;
+      screenCtx.drawImage(frame, 0, 0);
+      frame.close();
+      document.getElementById('loadingOverlay').style.display = 'none';
+      updateFps();
+    },
+    error: (e) => { log('解码错误: ' + e.message); }
+  });
+}
+
+function configureH264Decoder(avcc) {
+  if (!videoDecoder) return;
+  try {
+    videoDecoder.configure({
+      codec: 'avc1.42E01E',
+      description: avcc,
+      codedWidth: 0, codedHeight: 0
+    });
+    decoderConfigSent = true;
+    log('H.264 解码器已配置');
+  } catch (e) {
+    log('配置解码器失败，回退到 JPEG: ' + e.message);
+    streamMode = 'jpeg';
+    document.getElementById('modeTag').textContent = 'JPEG';
+  }
+}
+
+function decodeH264Frame(data, isKeyframe) {
+  if (!videoDecoder || videoDecoder.state === 'closed') return;
+  if (!decoderConfigSent) return;
+  try {
+    const chunk = new EncodedVideoChunk({
+      type: isKeyframe ? 'key' : 'delta',
+      timestamp: frameTimestamp++ * 66666,
+      duration: 66666,
+      data: data
+    });
+    videoDecoder.decode(chunk);
+  } catch (e) { log('解码帧失败: ' + e.message); }
+}
+
+// ── 初始化 JPEG 模式 ──
+function initJpegMode() {
+  screenCanvas = document.getElementById('screenCanvas');
+  screenCtx = screenCanvas.getContext('2d');
+  document.getElementById('modeTag').textContent = 'JPEG';
+  renderImg = new Image();
+  renderImg.onload = () => {
+    screenCanvas.width = renderImg.width;
+    screenCanvas.height = renderImg.height;
+    screenCtx.drawImage(renderImg, 0, 0);
+    document.getElementById('loadingOverlay').style.display = 'none';
+    renderImg.src = '';
+    updateFps();
+  };
+}
+
+function renderJpegFrame(base64Data) {
+  if (renderImg) {
+    renderImg.src = 'data:image/jpeg;base64,' + base64Data;
+  }
+}
+
+function updateFps() {
+  frameCount++;
+  const now = Date.now();
+  if (now - lastFpsTime >= 1000) {
+    const fps = Math.round(frameCount * 1000 / (now - lastFpsTime));
+    document.getElementById('fpsLabel').textContent = fps + ' FPS';
+    frameCount = 0;
+    lastFpsTime = now;
+  }
+}
+
+// ── 处理二进制 H.264 消息 ──
+function handleBinary(data) {
+  if (!data || data.byteLength < 1) return;
+  const view = new Uint8Array(data);
+  const type = view[0];
+  const payload = data.slice(1);
+
+  // 收到 H.264 二进制帧时，自动切换到 H.264 模式
+  if (streamMode !== 'h264' && (type === 1 || type === 2 || type === 3)) {
+    log('收到 H.264 二进制数据，自动切换到 H.264 模式');
+    streamMode = 'h264';
+    initH264Decoder();
+  }
+
+  if (streamMode !== 'h264') return;
+  switch (type) {
+    case 1: configureH264Decoder(new Uint8Array(payload)); break;
+    case 2: decodeH264Frame(payload, true); break;
+    case 3: decodeH264Frame(payload, false); break;
+  }
+}
+
+// ── 处理 JSON 消息（含 JPEG 帧） ──
+function handleMessage(msg) {
+  switch (msg.type) {
+    case 'device_list':
+      renderDeviceList(msg.devices);
+      break;
+    case 'agent_connected':
+      log('已连接设备: ' + targetDeviceId);
+      document.getElementById('statusDot').style.background = '#4caf50';
+      document.getElementById('loadingOverlay').style.display = 'flex';
+      lastFpsTime = Date.now();
+      frameCount = 0;
+      break;
+    case 'frame':
+      if (streamMode === 'jpeg' && msg.data) {
+        renderJpegFrame(msg.data);
+      }
+      // 延迟统计
+      if (msg.timestamp) {
+        document.getElementById('latencyLabel').textContent = '延迟: ' + Math.max(0, Date.now() - msg.timestamp) + 'ms';
+      }
+      break;
+    case 'agent_disconnected':
+      log('设备已离线');
+      document.getElementById('statusDot').style.background = '#f44336';
+      break;
+    case 'error':
+      log('错误: ' + msg.message);
+      alert(msg.message);
+      break;
+  }
+}
+
+function renderDeviceList(devices) {
+  const el = document.getElementById('deviceList');
+  if (!devices || devices.length === 0) {
+    el.innerHTML = '<div class="device-empty">暂无在线设备，请确认被控端已启动</div>';
+    return;
+  }
+  el.innerHTML = devices.map(d => `
+    <div class="device-item" onclick="connectDevice('${d.deviceId}','${d.deviceName}')">
+      <span class="device-name">${d.deviceName}</span>
+      <span class="device-status">在线</span>
+    </div>
+  `).join('');
+  log('设备列表更新: ' + devices.length + '台');
+}
+
+// ── 连接服务器 ──
+function doConnect() {
+  const url = document.getElementById('serverUrl').value.trim();
+  if (!url) return;
+  document.getElementById('btnConnect').disabled = true;
+  document.getElementById('statusText').textContent = '连接中...';
+  log('正在连接: ' + url);
+
+  // 检测模式
+  streamMode = detectStreamMode();
+
+  ws = new WebSocket(url);
+  ws.binaryType = 'arraybuffer';
+
+  ws.onopen = () => {
+    document.getElementById('statusText').textContent = '已连接';
+    document.getElementById('btnConnect').disabled = false;
+    log('连接成功，注册为控制端');
+    ws.send(JSON.stringify({ type: 'register', role: 'controller', deviceId: 'web-' + Math.random().toString(36).slice(2,8) }));
+    setTimeout(() => { showPanel('devicePanel'); }, 500);
+    clearInterval(pingTimer);
+    pingTimer = setInterval(() => { if (ws && ws.readyState === 1) ws.send(JSON.stringify({type:'ping'})); }, 30000);
+
+    if (streamMode === 'h264') {
+      initH264Decoder();
+    } else {
+      initJpegMode();
+    }
+  };
+  ws.onmessage = (e) => {
+    if (e.data instanceof ArrayBuffer) {
+      handleBinary(e.data);
+    } else {
+      try {
+        const msg = JSON.parse(e.data);
+        handleMessage(msg);
+      } catch (err) { log('JSON解析错误: ' + err.message); }
+    }
+  };
+  ws.onclose = () => {
+    log('连接已断开');
+    document.getElementById('statusText').textContent = '已断开';
+    document.getElementById('btnConnect').disabled = false;
+    clearInterval(pingTimer);
+    if (document.getElementById('controlPanel').style.display === 'block') {
+      showPanel('devicePanel');
+    }
+    if (videoDecoder) { videoDecoder.close(); videoDecoder = null; }
+    decoderConfigSent = false;
+    frameTimestamp = 0;
+  };
+  ws.onerror = () => {
+    log('连接错误');
+    document.getElementById('statusText').textContent = '连接失败';
+    document.getElementById('btnConnect').disabled = false;
+  };
+}
+
+// ── 设备连接 ──
+function connectDevice(id, name) {
+  targetDeviceId = id;
+  document.getElementById('deviceNameLabel').textContent = name;
+  document.getElementById('statusDot').style.background = '#ff9800';
+  showPanel('controlPanel');
+  document.getElementById('loadingOverlay').style.display = 'flex';
+  log('请求连接设备: ' + name);
+  ws.send(JSON.stringify({ type: 'connect', targetDeviceId: id }));
+}
+
+function disconnectDevice() {
+  if (ws && ws.readyState === 1) {
+    ws.send(JSON.stringify({ type: 'disconnect' }));
+  }
+  targetDeviceId = null;
+  showPanel('devicePanel');
+  log('已断开设备');
+}
+
+// ── 触控事件 ──
+function setupTouch() {
+  const canvas = document.getElementById('touchOverlay');
+  const container = document.getElementById('screenContainer');
+  function resizeCanvas() {
+    canvas.width = container.clientWidth;
+    canvas.height = container.clientHeight;
+  }
+  resizeCanvas();
+  window.addEventListener('resize', resizeCanvas);
+
+  function getRatio(e) {
+    const rect = canvas.getBoundingClientRect();
+    const x = (e.clientX - rect.left) / rect.width;
+    const y = (e.clientY - rect.top) / rect.height;
+    return { x: Math.max(0, Math.min(1, x)), y: Math.max(0, Math.min(1, y)) };
+  }
+
+  function sendTouch(action, x, y) {
+    if (!ws || ws.readyState !== 1 || !targetDeviceId) return;
+    ws.send(JSON.stringify({ type: 'touch', action, x, y }));
+  }
+
+  canvas.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    const p = getRatio(e);
+    const scrollAmount = Math.sign(e.deltaY) * 0.08;
+    const endY = Math.max(0, Math.min(1, p.y + scrollAmount));
+    ws.send(JSON.stringify({ type: 'touch', action: 'down', x: p.x, y: p.y }));
+    ws.send(JSON.stringify({ type: 'touch', action: 'move', x: p.x, y: endY }));
+    ws.send(JSON.stringify({ type: 'touch', action: 'up', x: p.x, y: endY }));
+  }, { passive: false });
+
+  canvas.addEventListener('mousedown', (e) => { e.preventDefault(); const p = getRatio(e); sendTouch('down', p.x, p.y); });
+  canvas.addEventListener('mousemove', (e) => { if (e.buttons !== 1) return; e.preventDefault(); const p = getRatio(e); sendTouch('move', p.x, p.y); });
+  canvas.addEventListener('mouseup', (e) => { e.preventDefault(); const p = getRatio(e); sendTouch('up', p.x, p.y); });
+  canvas.addEventListener('touchstart', (e) => { e.preventDefault(); const t = e.touches[0]; const p = getRatio(t); sendTouch('down', p.x, p.y); }, { passive: false });
+  canvas.addEventListener('touchmove', (e) => { e.preventDefault(); const t = e.touches[0]; const p = getRatio(t); sendTouch('move', p.x, p.y); }, { passive: false });
+  canvas.addEventListener('touchend', (e) => { e.preventDefault(); const t = e.changedTouches[0]; const p = getRatio(t); sendTouch('up', p.x, p.y); }, { passive: false });
+}
+
+function sendKey(keyCode) {
+  if (!ws || ws.readyState !== 1 || !targetDeviceId) return;
+  ws.send(JSON.stringify({ type: 'key', keyCode }));
+  log('发送按键: ' + keyCode);
+}
+
+setupTouch();
+
+const params = new URLSearchParams(window.location.search);
+if (params.get('ws')) {
+  document.getElementById('serverUrl').value = params.get('ws');
+} else {
+  document.getElementById('serverUrl').value = 'ws://' + location.hostname + ':8080';
+}
+</script>
+</body>
+</html>

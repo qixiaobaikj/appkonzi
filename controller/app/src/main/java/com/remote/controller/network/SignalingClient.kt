@@ -8,6 +8,7 @@ import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import okio.ByteString
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -36,6 +37,7 @@ class SignalingClient {
     interface Callback {
         fun onConnected()
         fun onMessage(message: JSONObject)
+        fun onBinaryMessage(data: ByteArray)
         fun onDisconnected(reason: String)
         fun onError(error: String)
     }
@@ -50,6 +52,9 @@ class SignalingClient {
     private val isManualDisconnect = AtomicBoolean(false)
     // 是否允许重连
     private val shouldReconnect = AtomicBoolean(false)
+
+    // 连接ID，用于防止旧WebSocket回调干扰新连接
+    private var connectionCounter = 0
 
     // 当前连接状态
     @Volatile
@@ -107,15 +112,20 @@ class SignalingClient {
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(60, TimeUnit.SECONDS)
             .writeTimeout(10, TimeUnit.SECONDS)
+            .pingInterval(20, TimeUnit.SECONDS)
             .build()
 
         val request = Request.Builder()
             .url(serverUrl)
             .build()
 
+        // 用连接ID防止旧WebSocket的回调干扰新连接
+        val connectionId = ++connectionCounter
+
         webSocket = okHttpClient?.newWebSocket(request, object : WebSocketListener() {
 
             override fun onOpen(webSocket: WebSocket, response: Response) {
+                if (connectionId != connectionCounter) return
                 Log.d(TAG, "WebSocket连接成功")
                 state = State.CONNECTED
                 mainHandler.post {
@@ -127,6 +137,7 @@ class SignalingClient {
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
+                if (connectionId != connectionCounter) return
                 try {
                     val json = JSONObject(text)
                     mainHandler.post {
@@ -137,17 +148,27 @@ class SignalingClient {
                 }
             }
 
+            override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                if (connectionId != connectionCounter) return
+                mainHandler.post {
+                    callback?.onBinaryMessage(bytes.toByteArray())
+                }
+            }
+
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                if (connectionId != connectionCounter) return
                 Log.d(TAG, "WebSocket正在关闭: code=$code, reason=$reason")
                 webSocket.close(1000, null)
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                if (connectionId != connectionCounter) return
                 Log.d(TAG, "WebSocket已关闭: code=$code, reason=$reason")
                 handleDisconnect(reason)
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                if (connectionId != connectionCounter) return
                 Log.e(TAG, "WebSocket连接失败: ${t.message}", t)
                 mainHandler.post {
                     callback?.onError(t.message ?: "连接失败")

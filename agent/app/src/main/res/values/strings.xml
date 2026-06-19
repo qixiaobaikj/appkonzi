@@ -18,6 +18,9 @@
     <string name="step2_title">步骤 2 · 忽略电池优化</string>
     <string name="step2_desc">忽略电池优化，确保应用在后台持续运行不被杀死</string>
     <string name="step2_action">前往设置</string>
+    <string name="step3_title">步骤 3 · 授权屏幕捕获</string>
+    <string name="step3_desc">用于 H.264 硬件编码推流，大幅提升流畅度</string>
+    <string name="step3_action">前往授权</string>
 
     <!-- 按钮 -->
     <string name="btn_start_service">启动服务</string>

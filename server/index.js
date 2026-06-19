@@ -38,8 +38,12 @@
 const WebSocket = require('ws');
 const { v4: uuidv4 } = require('uuid');
 const os = require('os');
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
 
 const PORT = process.env.PORT || 8080;
+const WEB_PORT = process.env.WEB_PORT || 8081;
 
 // 存储所有连接的客户端
 // key: ws对象, value: { deviceId, role, deviceName, ws, connectedTo }
@@ -55,6 +59,29 @@ const connections = new Map();
 
 const wss = new WebSocket.Server({ port: PORT });
 
+// HTTP 服务器：提供 Web 控制端页面
+const httpServer = http.createServer((req, res) => {
+  if (req.url === '/' || req.url === '/index.html') {
+    const htmlPath = path.join(__dirname, 'web', 'index.html');
+    fs.readFile(htmlPath, (err, data) => {
+      if (err) {
+        res.writeHead(500);
+        res.end('Web页面未找到');
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(data);
+    });
+  } else {
+    res.writeHead(404);
+    res.end('Not Found');
+  }
+});
+httpServer.listen(WEB_PORT, () => {
+  const localIP = getLocalIP();
+  console.log(`  Web控制端: http://${localIP}:${WEB_PORT}`);
+});
+
 // 获取本机局域网IP，方便打印
 function getLocalIP() {
   const interfaces = os.networkInterfaces();
@@ -68,10 +95,14 @@ function getLocalIP() {
   return 'localhost';
 }
 
-// 向指定ws安全发送消息
+// 向指定ws安全发送消息（支持 JSON 和二进制）
 function send(ws, msg) {
   if (ws && ws.readyState === WebSocket.OPEN) {
-    ws.send(JSON.stringify(msg));
+    if (Buffer.isBuffer(msg)) {
+      ws.send(msg);
+    } else {
+      ws.send(JSON.stringify(msg));
+    }
   }
 }
 
@@ -108,7 +139,26 @@ wss.on('connection', (ws, req) => {
     connectedTo: null,
   });
 
-  ws.on('message', (rawData) => {
+  ws.on('message', (rawData, isBinary) => {
+    // 二进制消息 = H.264 视频流，直接转发给控制端
+    if (isBinary) {
+      const clientInfo = clients.get(ws);
+      if (!clientInfo || clientInfo.role !== 'agent') return;
+
+      const agentId = clientInfo.deviceId;
+      let forwarded = false;
+      for (const [ctrlWs, targetId] of connections.entries()) {
+        if (targetId === agentId) {
+          send(ctrlWs, rawData);
+          forwarded = true;
+        }
+      }
+      if (!forwarded) {
+        console.log(`[H264] Agent(${agentId}) 发二进制帧但无控制端`);
+      }
+      return;
+    }
+
     let msg;
     try {
       msg = JSON.parse(rawData.toString());
@@ -184,6 +234,7 @@ wss.on('connection', (ws, req) => {
       case 'connect': {
         const { targetDeviceId } = msg;
         const agentWs = agents.get(targetDeviceId);
+        console.log(`[连接请求] Controller(${clientInfo.deviceId}) -> Agent(${targetDeviceId}), agent在线: ${!!agentWs}`);
 
         if (!agentWs || agentWs.readyState !== WebSocket.OPEN) {
           send(ws, { type: 'error', message: '设备不在线或不存在' });
@@ -222,6 +273,7 @@ wss.on('connection', (ws, req) => {
       case 'frame': {
         // 找到连接该Agent的所有控制端，转发帧
         const agentId = clientInfo.deviceId;
+        let forwarded = false;
         for (const [ctrlWs, targetId] of connections.entries()) {
           if (targetId === agentId) {
             send(ctrlWs, {
@@ -231,7 +283,11 @@ wss.on('connection', (ws, req) => {
               height: msg.height,
               timestamp: Date.now(),
             });
+            forwarded = true;
           }
+        }
+        if (!forwarded) {
+          console.log(`[帧] Agent(${agentId}) 发送帧但无控制端连接`);
         }
         break;
       }
@@ -243,6 +299,18 @@ wss.on('connection', (ws, req) => {
         if (targetDeviceId) {
           const agentWs = agents.get(targetDeviceId);
           send(agentWs, msg); // 原样转发
+        }
+        break;
+      }
+
+      // ==================== 推流状态/错误（Agent -> Controller）====================
+      case 'stream_error':
+      case 'stream_status': {
+        const agentId = clientInfo.deviceId;
+        for (const [ctrlWs, targetId] of connections.entries()) {
+          if (targetId === agentId) {
+            send(ctrlWs, msg);
+          }
         }
         break;
       }
@@ -307,5 +375,6 @@ console.log('=======================================');
 console.log('  远程控制 信令服务器 已启动');
 console.log(`  局域网地址: ws://${localIP}:${PORT}`);
 console.log(`  本机地址:   ws://127.0.0.1:${PORT}`);
+console.log(`  Web控制端: http://${localIP}:${WEB_PORT}`);
 console.log('  将以上地址填入App中即可连接');
 console.log('=======================================');

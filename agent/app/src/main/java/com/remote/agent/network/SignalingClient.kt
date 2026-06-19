@@ -121,6 +121,24 @@ class SignalingClient {
         }
     }
 
+    /**
+     * 发送二进制消息（用于 H.264 视频流）
+     */
+    fun sendBinary(data: ByteArray, type: Int): Boolean {
+        return if (isConnected.get() && webSocket != null) {
+            val header = byteArrayOf(type.toByte())
+            val msg = header + data
+            val result = webSocket!!.send(okio.ByteString.of(*msg))
+            if (!result) {
+                Log.w(TAG, "二进制帧发送失败")
+            }
+            result
+        } else {
+            Log.w(TAG, "未连接，无法发送二进制数据")
+            false
+        }
+    }
+
     /** 是否已连接 */
     fun isConnected(): Boolean = isConnected.get()
 

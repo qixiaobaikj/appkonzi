@@ -1,13 +1,15 @@
 package com.remote.controller.ui
 
-import android.graphics.BitmapFactory
 import android.graphics.RectF
+import android.media.MediaCodec
+import android.media.MediaFormat
+import android.os.Build
 import android.os.Bundle
-import android.util.Base64
 import android.util.Log
 import android.view.MotionEvent
+import android.view.SurfaceHolder
+import android.view.SurfaceView
 import android.view.View
-import android.widget.ImageView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import com.remote.controller.R
@@ -20,6 +22,9 @@ class RemoteControlActivity : AppCompatActivity(), SignalingClient.Callback {
 
     companion object {
         private const val TAG = "RemoteControlActivity"
+        private const val MSG_CONFIG = 1
+        private const val MSG_KEYFRAME = 2
+        private const val MSG_DELTA = 3
     }
 
     private lateinit var binding: ActivityRemoteControlBinding
@@ -28,16 +33,17 @@ class RemoteControlActivity : AppCompatActivity(), SignalingClient.Callback {
     private lateinit var targetDeviceName: String
     private lateinit var serverUrl: String
 
-    // 帧率统计变量
+    private var decoder: MediaCodec? = null
+    private var configData: ByteArray? = null
     private var frameCount = 0
     private var lastFpsTime = 0L
+    private var surfaceReady = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         binding = ActivityRemoteControlBinding.inflate(layoutInflater)
         setContentView(binding.root)
 
-        // 解析参数
         targetDeviceId = intent.getStringExtra("device_id") ?: ""
         targetDeviceName = intent.getStringExtra("device_name") ?: "被控端"
         serverUrl = intent.getStringExtra("server_url") ?: ""
@@ -52,140 +58,139 @@ class RemoteControlActivity : AppCompatActivity(), SignalingClient.Callback {
         binding.tvLatency.text = getString(R.string.label_latency, 0)
         binding.tvFps.text = getString(R.string.label_fps, 0)
 
+        setupSurface()
         setupListeners()
-        
-        // 启动信令客户端
+
         signalingClient = SignalingClient()
         signalingClient.setCallback(this)
         signalingClient.connect(serverUrl)
     }
 
-    private fun setupListeners() {
-        binding.btnBack.setOnClickListener {
-            finish()
-        }
+    private fun setupSurface() {
+        val surfaceView = findViewById<SurfaceView>(R.id.surfaceView)
+        surfaceView.holder.addCallback(object : SurfaceHolder.Callback {
+            override fun surfaceCreated(holder: SurfaceHolder) {
+                surfaceReady = true
+                configData?.let { initDecoder(holder.surface, it) }
+            }
+            override fun surfaceChanged(holder: SurfaceHolder, format: Int, w: Int, h: Int) {}
+            override fun surfaceDestroyed(holder: SurfaceHolder) {
+                surfaceReady = false
+                releaseDecoder()
+            }
+        })
+    }
 
-        // 触控事件拦截并映射
-        binding.viewTouchOverlay.setOnTouchListener { _, event ->
-            handleTouchOverlayEvent(event)
-            true
-        }
-
-        // 底部三大金刚键
-        binding.btnKeyBack.setOnClickListener {
-            sendKeyEvent("BACK")
-        }
-        binding.btnKeyHome.setOnClickListener {
-            sendKeyEvent("HOME")
-        }
-        binding.btnKeyRecent.setOnClickListener {
-            sendKeyEvent("RECENT")
+    private fun initDecoder(surface: android.view.Surface, avcc: ByteArray) {
+        try {
+            releaseDecoder()
+            val format = MediaFormat.createVideoFormat("video/avc", 0, 0)
+            val bb = java.nio.ByteBuffer.wrap(avcc)
+            format.setByteBuffer("csd-0", bb)
+            decoder = MediaCodec.createDecoderByType("video/avc").also { codec ->
+                codec.configure(format, surface, null, 0)
+                codec.start()
+            }
+            Log.d(TAG, "解码器已初始化")
+        } catch (e: Exception) {
+            Log.e(TAG, "初始化解码器失败", e)
         }
     }
 
-    /**
-     * 发送按键事件
-     */
+    private fun releaseDecoder() {
+        try { decoder?.stop() } catch (_: Exception) {}
+        try { decoder?.release() } catch (_: Exception) {}
+        decoder = null
+    }
+
+    private fun decodeFrame(data: ByteArray, isKeyframe: Boolean) {
+        val codec = decoder ?: return
+        val inIndex = codec.dequeueInputBuffer(10_000)
+        if (inIndex < 0) return
+        val inBuf = codec.getInputBuffer(inIndex) ?: return
+        inBuf.clear()
+        inBuf.put(data)
+        val flags = if (isKeyframe) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
+        codec.queueInputBuffer(inIndex, 0, data.size, System.nanoTime() / 1000, flags)
+
+        val info = MediaCodec.BufferInfo()
+        var outIndex = codec.dequeueOutputBuffer(info, 10_000)
+        while (outIndex >= 0) {
+            codec.releaseOutputBuffer(outIndex, true)
+            outIndex = codec.dequeueOutputBuffer(info, 0)
+        }
+
+        frameCount++
+        val now = System.currentTimeMillis()
+        if (now - lastFpsTime >= 1000) {
+            val fps = (frameCount * 1000f / (now - lastFpsTime)).toInt()
+            binding.tvFps.text = getString(R.string.label_fps, fps)
+            frameCount = 0
+            lastFpsTime = now
+        }
+    }
+
+    private fun setupListeners() {
+        binding.btnBack.setOnClickListener { finish() }
+
+        binding.viewTouchOverlay.setOnTouchListener { _, event ->
+            handleTouchOverlayEvent(event); true
+        }
+
+        binding.btnKeyBack.setOnClickListener { sendKeyEvent("BACK") }
+        binding.btnKeyHome.setOnClickListener { sendKeyEvent("HOME") }
+        binding.btnKeyRecent.setOnClickListener { sendKeyEvent("RECENT") }
+    }
+
     private fun sendKeyEvent(keyCode: String) {
         if (!signalingClient.isConnected()) return
-        val json = JSONObject().apply {
-            put("type", "key")
-            put("keyCode", keyCode)
-        }
-        signalingClient.send(json)
+        signalingClient.send(JSONObject().apply {
+            put("type", "key"); put("keyCode", keyCode)
+        })
     }
 
-    /**
-     * 处理触控拦截层的触摸，并计算比例坐标发送给Agent
-     */
     private fun handleTouchOverlayEvent(event: MotionEvent) {
         if (!signalingClient.isConnected()) return
-
         val action = when (event.action) {
             MotionEvent.ACTION_DOWN -> "down"
             MotionEvent.ACTION_MOVE -> "move"
             MotionEvent.ACTION_UP -> "up"
             else -> return
         }
-
-        val rect = getImageRect(binding.ivScreen)
-        // 只有触控在图片实际渲染区域内，才映射并发送
-        if (rect.contains(event.x, event.y)) {
-            val (ratioX, ratioY) = mapTouchToRatio(event.x, event.y, rect)
-            
-            val json = JSONObject().apply {
-                put("type", "touch")
-                put("action", action)
-                put("x", ratioX)
-                put("y", ratioY)
-            }
-            signalingClient.send(json)
-        }
+        val sv = findViewById<SurfaceView>(R.id.surfaceView)
+        val w = sv.width.toFloat()
+        val h = sv.height.toFloat()
+        if (w <= 0 || h <= 0) return
+        val ratioX = (event.x / w).coerceIn(0f, 1f)
+        val ratioY = (event.y / h).coerceIn(0f, 1f)
+        signalingClient.send(JSONObject().apply {
+            put("type", "touch"); put("action", action); put("x", ratioX); put("y", ratioY)
+        })
     }
 
-    /**
-     * 获取ImageView中图片实际被缩放渲染的矩形边界（针对 fitCenter 模式）
-     */
-    private fun getImageRect(imageView: ImageView): RectF {
-        val drawable = imageView.drawable ?: return RectF(
-            0f, 0f, imageView.width.toFloat(), imageView.height.toFloat()
-        )
-        
-        val imgW = drawable.intrinsicWidth.toFloat()
-        val imgH = drawable.intrinsicHeight.toFloat()
-        val viewW = imageView.width.toFloat()
-        val viewH = imageView.height.toFloat()
-        
-        val scale = minOf(viewW / imgW, viewH / imgH)
-        val scaledW = imgW * scale
-        val scaledH = imgH * scale
-        
-        val left = (viewW - scaledW) / 2
-        val top = (viewH - scaledH) / 2
-        
-        return RectF(left, top, left + scaledW, top + scaledH)
-    }
-
-    /**
-     * 将点击物理坐标转化为相对于图片实际大小的 0.0 ~ 1.0 的比例坐标
-     */
-    private fun mapTouchToRatio(x: Float, y: Float, rect: RectF): Pair<Float, Float> {
-        val ratioX = ((x - rect.left) / rect.width()).coerceIn(0f, 1f)
-        val ratioY = ((y - rect.top) / rect.height()).coerceIn(0f, 1f)
-        return Pair(ratioX, ratioY)
-    }
-
-    // ==================== WebSocket 回调 ====================
+    // ==================== WebSocket ====================
 
     override fun onConnected() {
-        // 注册
         val prefs = getSharedPreferences("remote_control_prefs", MODE_PRIVATE)
         val controllerId = prefs.getString("controller_id", UUID.randomUUID().toString())
-        
-        val registerMsg = JSONObject().apply {
-            put("type", "register")
-            put("role", "controller")
-            put("deviceId", controllerId)
-        }
-        signalingClient.send(registerMsg)
-
-        // 请求连接到对应的被控端设备
-        val connectMsg = JSONObject().apply {
-            put("type", "connect")
-            put("targetDeviceId", targetDeviceId)
-        }
-        signalingClient.send(connectMsg)
+        signalingClient.send(JSONObject().apply {
+            put("type", "register"); put("role", "controller"); put("deviceId", controllerId)
+        })
+        binding.root.postDelayed({
+            if (signalingClient.isConnected()) {
+                signalingClient.send(JSONObject().apply {
+                    put("type", "connect"); put("targetDeviceId", targetDeviceId)
+                })
+            }
+        }, 500)
     }
 
     override fun onMessage(message: JSONObject) {
         when (message.optString("type")) {
             "agent_connected" -> {
-                // 连接建立成功，隐藏加载框，更新状态为绿色
                 binding.progressBar.visibility = View.GONE
                 binding.viewStatusDot.setBackgroundResource(R.drawable.bg_status_dot_green)
                 binding.tvDeviceName.text = "$targetDeviceName (${getString(R.string.label_connected)})"
-                Toast.makeText(this, "连接建立成功", Toast.LENGTH_SHORT).show()
-                
                 lastFpsTime = System.currentTimeMillis()
                 frameCount = 0
             }
@@ -195,42 +200,40 @@ class RemoteControlActivity : AppCompatActivity(), SignalingClient.Callback {
                 Toast.makeText(this, R.string.toast_device_offline, Toast.LENGTH_SHORT).show()
                 finish()
             }
-            "frame" -> {
-                val data = message.optString("data")
-                val timestamp = message.optLong("timestamp", 0L)
-                if (data.isNotEmpty()) {
-                    // 解密并渲染屏幕帧
-                    try {
-                        val imageBytes = Base64.decode(data, Base64.DEFAULT)
-                        val bitmap = BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size)
-                        if (bitmap != null) {
-                            binding.ivScreen.setImageBitmap(bitmap)
-                        }
-                    } catch (e: Exception) {
-                        Log.e(TAG, "画面帧解码失败", e)
-                    }
-                    
-                    // 计算网络延迟 (服务器生成戳与客户端接收戳做差)
-                    if (timestamp > 0) {
-                        val latency = System.currentTimeMillis() - timestamp
-                        binding.tvLatency.text = getString(R.string.label_latency, maxOf(0, latency))
-                    }
-                    
-                    // 帧率统计
-                    frameCount++
-                    val now = System.currentTimeMillis()
-                    if (now - lastFpsTime >= 1000) {
-                        val fps = (frameCount * 1000f / (now - lastFpsTime)).toInt()
-                        binding.tvFps.text = getString(R.string.label_fps, fps)
-                        frameCount = 0
-                        lastFpsTime = now
-                    }
-                }
+            "stream_error" -> {
+                binding.progressBar.visibility = View.GONE
+                Toast.makeText(this, message.optString("message", "推流错误"), Toast.LENGTH_LONG).show()
             }
             "error" -> {
-                val errorMsg = message.optString("message", "未知错误")
-                Toast.makeText(this, errorMsg, Toast.LENGTH_LONG).show()
+                Toast.makeText(this, message.optString("message", "未知错误"), Toast.LENGTH_LONG).show()
                 finish()
+            }
+        }
+    }
+
+    override fun onBinaryMessage(data: ByteArray) {
+        if (data.isEmpty()) return
+        val type = data[0].toInt() and 0xFF
+        val payload = data.sliceArray(1 until data.size)
+
+        when (type) {
+            MSG_CONFIG -> {
+                configData = payload
+                if (surfaceReady) {
+                    val sv = findViewById<SurfaceView>(R.id.surfaceView)
+                    initDecoder(sv.holder.surface, payload)
+                }
+            }
+            MSG_KEYFRAME -> {
+                binding.progressBar.visibility = View.GONE
+                if (decoder == null && configData != null && surfaceReady) {
+                    val sv = findViewById<SurfaceView>(R.id.surfaceView)
+                    initDecoder(sv.holder.surface, configData!!)
+                }
+                decodeFrame(payload, true)
+            }
+            MSG_DELTA -> {
+                decodeFrame(payload, false)
             }
         }
     }
@@ -248,10 +251,9 @@ class RemoteControlActivity : AppCompatActivity(), SignalingClient.Callback {
     override fun onDestroy() {
         super.onDestroy()
         if (signalingClient.isConnected()) {
-            signalingClient.send(JSONObject().apply {
-                put("type", "disconnect")
-            })
+            signalingClient.send(JSONObject().apply { put("type", "disconnect") })
         }
         signalingClient.disconnect()
+        releaseDecoder()
     }
 }

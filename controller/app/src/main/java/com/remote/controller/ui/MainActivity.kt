@@ -207,6 +207,10 @@ class MainActivity : AppCompatActivity(), SignalingClient.Callback {
         }
     }
 
+    override fun onBinaryMessage(data: ByteArray) {
+        // MainActivity 只管理设备列表，不处理视频流
+    }
+
     override fun onDisconnected(reason: String) {
         updateStatusBar(SignalingClient.State.DISCONNECTED)
         stopDeviceRefreshLoop()

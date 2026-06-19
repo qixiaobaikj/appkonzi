@@ -1,3 +1,7 @@
+# ===========================
+# Android 项目 .gitignore
+# ===========================
+
 # Gradle 编译输出
 .gradle/
 build/
@@ -7,14 +11,9 @@ build/
 **/tmp/
 **/generated/
 
-# Gradle wrapper jar (需要保留)
+# Gradle wrapper（需要保留）
 !gradle/wrapper/gradle-wrapper.jar
 !gradle/wrapper/gradle-wrapper.properties
-
-# 保留 build.gradle 文件
-!*.gradle
-!*.gradle.kts
-!gradle.properties
 
 # Android Studio / IntelliJ IDEA
 *.iml
@@ -24,7 +23,7 @@ captures/
 .externalNativeBuild
 .cxx/
 
-# 本地配置（包含用户特定路径）
+# 本地配置
 local.properties
 
 # 生成的APK和AAB
@@ -54,7 +53,7 @@ desktop.ini
 .env
 .env.local
 
-# Node.js (server目录)
+# Node.js（server目录）
 node_modules/
 npm-debug.log*
 yarn-debug.log*

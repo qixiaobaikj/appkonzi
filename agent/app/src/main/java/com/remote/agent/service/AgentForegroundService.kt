@@ -152,11 +152,11 @@ class AgentForegroundService : Service() {
         val msg = JSONObject().apply {
             put("type", "register")
             put("role", "agent")
-            put("deviceId", app.getDeviceId())
+            put("deviceId", app.getDeviceUid())
             put("deviceName", Build.MODEL)
         }
         signalingClient.send(msg)
-        Log.d(TAG, "已发送注册消息，deviceId=${app.getDeviceId()}, deviceName=${Build.MODEL}")
+        Log.d(TAG, "已发送注册消息，deviceId=${app.getDeviceUid()}, deviceName=${Build.MODEL}")
     }
 
     // ─────────────────────────────────────────

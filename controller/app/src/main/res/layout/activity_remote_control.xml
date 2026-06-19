@@ -32,7 +32,7 @@
         app:layout_constraintEnd_toEndOf="@id/ivScreen" />
 
     <!-- 顶部控制状态栏 -->
-    <ConstraintLayout
+    <androidx.constraintlayout.widget.ConstraintLayout
         android:id="@+id/layoutTopBar"
         android:layout_width="0dp"
         android:layout_height="80dp"
@@ -110,7 +110,7 @@
 
         </LinearLayout>
 
-    </ConstraintLayout>
+    </androidx.constraintlayout.widget.ConstraintLayout>
 
     <!-- 底部操作导航栏 -->
     <LinearLayout

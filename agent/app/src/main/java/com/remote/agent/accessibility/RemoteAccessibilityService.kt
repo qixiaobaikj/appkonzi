@@ -77,7 +77,7 @@ class RemoteAccessibilityService : AccessibilityService() {
     fun captureScreen(callback: (Bitmap?) -> Unit) {
         try {
             takeScreenshot(
-                TAKE_SCREENSHOT_SOFT,
+                0, // Display.DEFAULT_DISPLAY
                 mainExecutor,
                 object : TakeScreenshotCallback {
                     override fun onSuccess(screenshotResult: ScreenshotResult) {

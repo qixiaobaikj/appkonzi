@@ -51,7 +51,7 @@ class MyApplication : Application() {
     /**
      * 获取设备唯一ID，若不存在则自动生成并持久化
      */
-    fun getDeviceId(): String {
+    fun getDeviceUid(): String {
         return prefs.getString(KEY_DEVICE_ID, "") ?: ""
     }
 
